@@ -152,6 +152,77 @@ duplicate CSV "id" AKA xmlid but for CSV files
 * Check csv-syntax-error
 Check syntax error for CSV files declared in the manifest
 
+* Check scss-css-import
+
+An `@import` of a stylesheet that is not part of the bundle: `@import url(...)`, an
+`@import` of an `http(s)://` or `//` address, or of a `.css` file. (Any other `@import`
+is a Sass partial that the compiler inlines, it costs nothing and is not reported.)
+
+`@import url(...)` (and any `@import` inside a `.css` file) is left to the browser. The
+browser does not know about the imported file until it has downloaded and parsed the one
+that imports it, so the two downloads are chained one after the other instead of running
+in parallel, and the page cannot paint before both end (GTmetrix: "Avoid CSS @import"
+and "Avoid chaining critical requests"). When the address is another site, as
+`fonts.googleapis.com`, it also costs a new connection (DNS, TCP and TLS), the
+stylesheet has a short cache lifetime that you do not control, and every visitor is
+revealed to a third party. Self-host instead: download the font files as `.woff2`,
+declare the `@font-face` in the module with `font-display: swap` and delete the `@import`.
+
+A quoted `@import "..."` of a `.css` file or of an address, in a `.scss` file, never
+reaches the browser: Odoo removes the quoted imports whose path has a dot or starts with
+`.`, `/` or `~`, and reports "Local import is forbidden for security reasons" among the
+errors of the bundle. The file is not loaded at all. List it in the `assets` of the
+manifest instead (`.css` files go in the bundle as they are), or self-host the font as
+said above.
+
+* Check scss-font-display-missing
+
+A `@font-face` without `font-display`. The browser then uses `auto`, which in practice
+is `block`: the text that uses the font stays invisible until the font arrives, up to
+3 seconds, before it falls back (the "flash of invisible text"). That delays the First
+and Largest Contentful Paint of every page that has text in that font (GTmetrix:
+"Ensure text remains visible during webfont load").
+
+`font-display: swap` paints the text at once with the fallback font and swaps it when the
+font is ready. Prefer `optional` for a decorative font that may be skipped on a slow
+connection, because it never moves the text (no layout shift). An icon font needs `block`:
+while it downloads the browser must wait for it, because a fallback font paints the code
+points of the icons as unrelated characters.
+
+The stylesheets of the PDF report bundles are not reported: wkhtmltopdf does not paint the
+text progressively, so `font-display` has no effect there.
+
+The autofix adds `font-display: swap;` as the last declaration of the `@font-face`.
+
+* Check scss-font-legacy-format
+
+A `@font-face` serves its font as `.otf`, `.ttf`, `.eot` or `.woff` and no `.woff2`.
+WOFF2 compresses the font with Brotli: the same font weighs about 50-70 % less than
+the `.ttf`/`.otf` (an uncompressed container made for the desktop) and about 20-30 % less
+than `.woff` (zlib). Every browser still supported reads it (Chrome 36, Firefox 39,
+Safari 12, Edge 14), so no other format is needed as a fallback in a browser
+(wkhtmltopdf does not read WOFF2, so the stylesheets of the report bundles are skipped).
+With the default `font-display` the text stays invisible while the font downloads, so
+its size shows in the First and Largest Contentful Paint
+(GTmetrix: "Enormous network payloads").
+
+To migrate a font keep its glyphs and convert only the container:
+`pip install fonttools brotli && fonttools ttLib.woff2 compress Font.otf`
+(or `woff2_compress Font.otf`), commit the new `.woff2`, point the `url()` to it with
+`format("woff2")` and delete the old file. Convert `.eot` and `.svg` fonts from the
+original `.ttf`/`.otf`.
+
+Only the stylesheets that the manifest lists in `assets` are read: a Sass partial that is only
+reached through an `@import`, a `.sass` or `.less` file is not.
+The stylesheets of the PDF report bundles are not reported (the bundle is read from the
+`assets` of the manifest: `web.report_assets_common`, `web.report_assets_pdf`,
+`snailmail.report_assets_snailmail`...). wkhtmltopdf renders them with an old QtWebKit
+that cannot read WOFF2, so their fonts must stay as `.ttf` or `.otf`.
+
+The autofix rewrites the `url()` and its `format()` when the `.woff2` is already next
+to the old file. It does not convert the font: the conversion is a binary file that
+has to be reviewed and committed.
+
 * Check xml-deprecated-data-node
 Deprecated <data> node inside <odoo> xml node
 
@@ -188,6 +259,34 @@ Generated when the XML file is missing the XML declaration header '<?xml version
 
 * Check xml-header-wrong
 Generated when the XML file declaration header is different than expected (case sensitive).
+
+* Check xml-img-without-size
+
+The `<img>` tag of a QWeb template has no `width` and `height` attributes.
+The browser reserves no space for the picture until it arrives, so everything below it
+moves when it does (Cumulative Layout Shift, reported by Lighthouse and GTmetrix as
+"Use explicit width and height on image elements").
+Use the intrinsic size of the image in pixels: with `img-fluid` or `height: auto` the
+picture still scales down with its container, but the `width` attribute is the width
+that it uses, so a smaller number than the real one shrinks the picture.
+The dynamic forms `t-att-width`, `t-attf-width`, `t-att` and `t-att-style`, a `width` and
+a `height` in the inline `style` and an inline `aspect-ratio` are accepted too.
+Images of a `t-field` or `t-out` widget, whose tag is built by Odoo, and the QWeb views
+declared in the `arch` of an `ir.ui.view` record are not seen here.
+
+The picture is not reported where stating its size is useless or harmful:
+* a PDF report or a mail: the template inherits or calls a report or mail layout
+  (`web.external_layout*`, `web.html_container`, `mail.*`, `mass_mailing.*`), it is the
+  template of an `ir.actions.report` of the module, or its file is in a `report/` directory
+  or has `mail`, `mailing` or `digest` in its name
+* content that the user replaces in the website builder: a picture with a fixed `src`
+  inside a `data-snippet`, an `oe_structure`/`o_editable` zone, a snippet template (`s_*`)
+  or a page template. A picture whose `src` is built by the template (`t-att-src`,
+  `t-attf-src`: the logo of the website, the photo of a record) is still reported
+* a size already fixed by the class (`o_image_64_cover`) or by `width` and `height` in the
+  inline `style`, a picture out of the flow (`position-absolute`, `position: absolute`)
+  and a pixel inside `<noscript>`
+Anything else can be silenced with the usual comment of the file.
 
 * Check xml-not-valid-char-link
 The resource in in src/href contains a not valid character.
@@ -439,6 +538,23 @@ options:
 
     - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/broken_module/README.md#L1 Prefer README.rst instead of README.md
 
+ * scss-css-import
+
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/static/src/scss/imports.scss#L2 CSS `@import` of `url('https://fonts.googleapis.com/css?family=Barlow:300,400,700&display=swap')` is resolved by the browser The imported file is only discovered after the importing one is downloaded, so both downloads are chained. Self-host the font as .woff2 with an @font-face or list the stylesheet in the `assets` of the manifest
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/static/src/scss/imports.scss#L4 `@import` of `"//fonts.example.com/css/family.css"` is dropped by Odoo and never loaded Odoo removes the quoted @import whose path has a dot or starts with . / ~ ("Local import is forbidden"). List the file in the `assets` of the manifest or self-host the font as .woff2 with an @font-face
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/static/src/scss/imports.scss#L6 `@import` of `"legacy.css"` is dropped by Odoo and never loaded Odoo removes the quoted @import whose path has a dot or starts with . / ~ ("Local import is forbidden"). List the file in the `assets` of the manifest or self-host the font as .woff2 with an @font-face
+
+ * scss-font-display-missing
+
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/static/src/scss/fonts.scss#L2 `@font-face` without `font-display` Without it the text stays invisible while the font downloads. Add `font-display: swap;` (`optional` for a decorative font, `block` for an icon font)
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/static/src/scss/fonts.scss#L8 `@font-face` without `font-display` Without it the text stays invisible while the font downloads. Add `font-display: swap;` (`optional` for a decorative font, `block` for an icon font)
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/static/src/scss/fonts.scss#L14 `@font-face` without `font-display` Without it the text stays invisible while the font downloads. Add `font-display: swap;` (`optional` for a decorative font, `block` for an icon font)
+
+ * scss-font-legacy-format
+
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/static/src/scss/fonts.scss#L4 `@font-face` serves its font as .otf and not as `.woff2` WOFF2 (Brotli) weighs about 50-70 % less than .ttf/.otf and 20-30 % less than .woff, and every supported browser reads it. Convert: `fonttools ttLib.woff2 compress Font.otf` (pip install fonttools brotli), then use `url("Font.woff2") format("woff2")` and delete the old file
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/static/src/scss/fonts.scss#L10 `@font-face` serves its font as .ttf and not as `.woff2` WOFF2 (Brotli) weighs about 50-70 % less than .ttf/.otf and 20-30 % less than .woff, and every supported browser reads it. Convert: `fonttools ttLib.woff2 compress Font.otf` (pip install fonttools brotli), then use `url("Font.woff2") format("woff2")` and delete the old file
+
  * unused-logger
 
     - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/broken_module/models/model_inhe1.py#L17 Unused `_logger` is not allowed in Odoo models. Remove it if not used. You can disable this check by adding the following comment to the affected line or just above it `# lint-ignore=unused-logger` or `# lint-ignore`
@@ -538,6 +654,12 @@ options:
     - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/broken_module/demo/duplicated_id_demo.xml#L1 XML header expected '<?xml version="1.0" encoding="UTF-8" ?>' but received '<?xml version="1.0" encoding="utf-8"?>'
     - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/broken_module/deprecated_disable.xml#L1 XML header expected '<?xml version="1.0" encoding="UTF-8" ?>' but received '<?xml version="1.0" encoding="utf-8" ?>'
     - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/broken_module/model_view.xml#L1 XML header expected '<?xml version="1.0" encoding="UTF-8" ?>' but received '<?xml version="1.0" encoding="utf-8"?>'
+
+ * xml-img-without-size
+
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/views/img_without_size.xml#L6 `<img>` without explicit width and height Set `width` and `height` to the intrinsic size of the image in pixels (`img-fluid` still scales it down) to avoid layout shifts while the image loads
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/views/img_without_size.xml#L8 `<img>` without explicit height Set `width` and `height` to the intrinsic size of the image in pixels (`img-fluid` still scales it down) to avoid layout shifts while the image loads
+    - https://github.com/OCA/odoo-pre-commit-hooks/blob/v0.2.28/test_repo/odoo18_module/views/img_without_size.xml#L59 `<img>` without explicit width and height Set `width` and `height` to the intrinsic size of the image in pixels (`img-fluid` still scales it down) to avoid layout shifts while the image loads
 
  * xml-invisible-in-list-view
 
